@@ -428,7 +428,7 @@ export const TREND_DEFAULTS = {
   2: { maFast: 120, maSlow: 240, exitBuffer: 0.90, recoverSlope: 1.001, recoverStrong: 1.02, pyramidGap: 0.15, pyramidLevels: 2 },
   1: { maFast: 100, maSlow: 200, exitBuffer: 0.925, recoverSlope: 1.001, recoverStrong: 1.02, pyramidGap: 0.15, pyramidLevels: 1 },
 };
-export const ACT = { NONE: 0, RECOVER: 1, ADD: 2, EXIT: 3 };
+export const ACT = { NONE: 0, RECOVER: 1, ADD: 2, EXIT: 3, FOLLOW: 4 };
 export const STATUS = { WATCH: 0, HOLD: 1, WAIT: 2 };
 export const STATUS_NAME = ['觀望', '續抱', '接刀中'];
 
@@ -525,7 +525,31 @@ function trendPrepRaw(data, code, opts, p) {
   return { i0, minSi, price, act, status, layers };
 }
 
-function trendSim(data, code, prep, p, si, ei, opts, keepEvents) {
+// 先到先轉回（opts.follow，預設關；跟 trend.py 的 follow="0050" 同一套）：正2 不在續抱時，0050 先轉回 → 正2 剩下的現金當天全部買進。
+// 每一輪（出場到下一次轉回或出場）最多一次；正2 那天暫停交易就順延到下一個交易日。只看訊號，所以先算好：
+// fire[t] = 那天收盤買進，done[t] = 這一輪到那天為止已經跟過（區間從中間開始時建立部位用）。
+export const FOLLOW_LEAD = '0050';
+export function followPrep(data, code, opts, custom) {
+  if (!opts.follow || code === FOLLOW_LEAD || (LEVERAGE[code] || 1) < 2 || !data.assets[FOLLOW_LEAD]) return null;
+  const g = trendPrep(data, code, opts, trendParamsFor(code, custom));
+  const gl = trendPrep(data, FOLLOW_LEAD, opts, trendParamsFor(FOLLOW_LEAD, custom));
+  if (!g || !gl) return null;
+  const n = data.days.length, halt = data.assets[code].halt;
+  const fire = new Uint8Array(n), done = new Uint8Array(n);
+  let d = false, pending = false;
+  for (let t = g.i0; t < n; t++) {
+    const j = t - g.i0, jl = t - gl.i0, a = g.act[j], st = g.status[j];
+    if (a === ACT.RECOVER || a === ACT.EXIT) { d = false; pending = false; }
+    else if (st !== STATUS.HOLD && !d) {
+      if (jl >= 0 && gl.act[jl] === ACT.RECOVER) pending = true;
+      if (pending && !halt.has(t)) { fire[t] = 1; d = true; pending = false; }
+    }
+    done[t] = d ? 1 : 0;
+  }
+  return { lead: FOLLOW_LEAD, fire, done };
+}
+
+function trendSim(data, code, prep, p, si, ei, opts, keepEvents, fol = null) {
   const { capital = 1_000_000, cost = makeCost() } = opts;
   const kind = data.assets[code].kind, halt = data.assets[code].halt;
   const { i0, act, status, layers } = prep;
@@ -535,6 +559,7 @@ function trendSim(data, code, prep, p, si, ei, opts, keepEvents) {
   let cashAtExit = capital;
   if (st0 === STATUS.HOLD) acct.buyMax(acct.cash, LP[si], LOTS[si]);
   else if (st0 === STATUS.WAIT && k0 > 0) acct.buyMax(cashAtExit * k0 / p.pyramidLevels, LP[si], LOTS[si]);
+  if (fol && st0 !== STATUS.HOLD && fol.done[si]) acct.buyMax(acct.cash, LP[si], LOTS[si]);   // 這一輪已經跟著先轉回
   const eq = new Float64Array(ei - si + 1);
   eq[0] = acct.value(LP[si], LOTS[si]);
   const events = [];
@@ -548,7 +573,14 @@ function trendSim(data, code, prep, p, si, ei, opts, keepEvents) {
     else if (DIV[t] !== 0 && status[j] === STATUS.HOLD && !halt.has(t)) acct.buyMax(acct.cash, lp, lot);   // 續抱中配息再投入
     const v = acct.value(lp, lot);
     if (a && keepEvents) events.push({ i: t, act: a, layer: layers[j], value: v, price: lp / LOT, lots: acct.lots(lot) });
-    eq[t - si] = v;
+    let v2 = v;
+    if (fol && fol.fire[t]) {                                      // 先到先轉回：剩下的現金全部買進
+      const n0 = acct.lots(lot);
+      acct.buyMax(acct.cash, lp, lot);
+      v2 = acct.value(lp, lot);
+      if (keepEvents && acct.lots(lot) > n0) events.push({ i: t, act: ACT.FOLLOW, layer: layers[j], value: v2, price: lp / LOT, lots: acct.lots(lot) });
+    }
+    eq[t - si] = v2;
     if (acct.shares > 0) inMarket++;
   }
   eq[eq.length - 1] = acct.finalValue(LP[ei], LOTS[ei]);
@@ -578,7 +610,7 @@ export function trendPeriod(data, codes, startIso, endIso, opts, custom) {
     const r = one.results[0];
     if (!r) continue;
     const si = data.days.indexOf(r.dayIdx[0]), ei = si + r.dayIdx.length - 1;
-    const sim = trendSim(data, r.code, prep, p, si, ei, opts, true);
+    const sim = trendSim(data, r.code, prep, p, si, ei, opts, true, followPrep(data, r.code, opts, custom));
     const st = summarize(sim.eq, r.dayIdx, opts.rf ?? 0);
     st.syntheticShare = r.stats.syntheticShare; st.syntheticUntil = r.stats.syntheticUntil;
     st.inMarket = sim.inMarket;
@@ -599,6 +631,7 @@ export function trendWindows(data, codes, wins, opts, custom) {
   const bhMap = new Map(bhRows.map(r => [r.code + '|' + r.start + '|' + r.end, r]));
   const rows = [];
   const preps = Object.fromEntries(codes.map(c => [c, trendPrep(data, c, opts, trendParamsFor(c, custom))]));
+  const fols = Object.fromEntries(codes.map(c => [c, followPrep(data, c, opts, custom)]));
   for (const [s, e] of wins) {
     const b = bounds(data.days, s, e);
     if (!b) continue;
@@ -607,7 +640,7 @@ export function trendWindows(data, codes, wins, opts, custom) {
       const bh = bhMap.get(c + '|' + dayToIso(data.days[si]) + '|' + dayToIso(data.days[ei]));
       const prep = preps[c];
       if (!bh || !prep || si < prep.minSi) continue;   // 均線還算不出來的起點不比
-      const sim = trendSim(data, c, prep, trendParamsFor(c, custom), si, ei, opts, false);
+      const sim = trendSim(data, c, prep, trendParamsFor(c, custom), si, ei, opts, false, fols[c]);
       const net = sim.eq[sim.eq.length - 1] / (opts.capital ?? 1_000_000);
       rows.push({
         code: c, start: bh.start, end: bh.end, years: bh.years,

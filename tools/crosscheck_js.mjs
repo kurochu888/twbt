@@ -10,7 +10,7 @@ const q50 = a => E.quantile([...a].sort((x, y) => x - y), 0.5);
 for (const x of ref) {
   const c = x.case;
   if (x.error) { bad.push(['python 例外', x.error]); continue; }
-  const opts = { useSynthetic: c.syn, tw50Excess: c.excess, cost: E.makeCost({ discount: c.disc }), capital: c.capital, signalPrice: c.sp };
+  const opts = { useSynthetic: c.syn, tw50Excess: c.excess, cost: E.makeCost({ discount: c.disc }), capital: c.capital, signalPrice: c.sp, follow: !!c.fol };
   const custom = { 1: c.custom['1'], 2: c.custom['2'] };
   try {
     if (c.type === 'bh') {

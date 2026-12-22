@@ -23,6 +23,11 @@
 - 手續費、證交稅四捨五入到整數元
 - 配息發現金（0050）；續抱中除息那天現金夠買一張就再投入，接刀中留著下次加碼／轉回時用
 
+選用規則（預設關，不影響上面的結果）：
+- 先到先轉回（follow）：正2 不在續抱時，0050 先出現「轉回續抱」→ 正2 剩下的現金當天全部買進，不等正2 自己轉回。
+  每一輪（出場到下一次轉回或出場）最多一次；正2 自己的訊號照原本的狀態機走，之後的接刀照「出場現金 ÷ 層數」
+  （現金用完就買不到），正2 自己轉回時買剩下的現金。例：TrendBacktest(bh, follow="0050")
+
 跟 app 的差別（刻意的）：
 - 回測區間可以從任何一天開始：訊號一律從資料第一天開始回放，區間第一天照當時的狀態建立部位
   （續抱 = 全部買進；接刀已加碼 k 層 = 買進 k ÷ 層數；觀望 = 全部現金），跟「當時照策略操作的人」一樣
@@ -40,9 +45,9 @@ from .lots import LotAccount
 from .metrics import TRADING_DAYS, uw_stats
 
 WATCH, HOLD, WAIT = 0, 1, 2
-NONE, RECOVER, ADD, EXIT = 0, 1, 2, 3
+NONE, RECOVER, ADD, EXIT, FOLLOW = 0, 1, 2, 3, 4
 STATUS_NAME = {WATCH: "觀望", HOLD: "續抱", WAIT: "接刀中"}
-ACTION_NAME = {RECOVER: "轉回續抱", ADD: "接刀", EXIT: "出場"}
+ACTION_NAME = {RECOVER: "轉回續抱", ADD: "接刀", EXIT: "出場", FOLLOW: "跟著先轉回"}
 LEVERAGE = {"TAIEX": 1, "0050": 1, "00631L": 2, "00675L": 2, "00685L": 2}
 
 
@@ -124,9 +129,11 @@ class TrendBacktest:
     """對 BuyHold 已載入的報酬資料跑均線策略。
 
     params：{代號: TrendParams}，沒給的用 app 的預設值（依槓桿倍數）。
+    follow：先到先轉回（預設不用）。"0050" = 所有正2 都跟 0050；也可以給 {正2 代號: 跟的代號}。
     """
 
-    def __init__(self, bh, params: dict | None = None, signal_price: str = "raw", data_dir=None):
+    def __init__(self, bh, params: dict | None = None, signal_price: str = "raw", data_dir=None,
+                 follow: str | dict | None = None):
         from .data import load_signal_inputs
         self.bh = bh
         self.rets, self.syn = bh.rets, bh.syn
@@ -140,11 +147,47 @@ class TrendBacktest:
         self._sig = {}
         for c in self.rets.columns:
             self._build(c)
+        if isinstance(follow, str):
+            follow = {c: follow for c in self.rets.columns if LEVERAGE.get(c, 1) >= 2 and c != follow}
+        self.follow = {c: lead for c, lead in (follow or {}).items() if c in self.rets.columns and lead in self.rets.columns}
+        self._fol = {}
+        self._build_follow()
 
     def set_params(self, asset: str, p: TrendParams):
         """換一檔的參數、只重算那一檔的訊號（不用重新讀資料；參數掃描用）。"""
         self.params[asset] = p
         self._build(asset)
+        if self.follow:
+            self._build_follow()
+
+    def _build_follow(self):
+        """先到先轉回：哪幾天要「跟著先轉回、剩下的現金全部買進」。只看訊號，跟錢無關，所以先算好。
+
+        fire[t]：那天收盤買進。done[t]：這一輪到那天為止已經跟過（區間從中間開始時用來建立部位）。
+        正2 那天暫停交易就順延到下一個交易日；正2 自己轉回或出場就結束這一輪。
+        """
+        self._fol = {}
+        n = len(self.rets)
+        for c, lead in self.follow.items():
+            g, gl = self._sig.get(c), self._sig.get(lead)
+            if g is None or gl is None:
+                continue
+            o, ol = g["i0"], gl["i0"]
+            halt = self.bh.halt[c]
+            fire, done_at = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+            done = pending = False
+            for t in range(o, n):
+                j, jl = t - o, t - ol
+                a, st = g["act"][j], g["status"][j]
+                if a in (RECOVER, EXIT):
+                    done = pending = False
+                elif st != HOLD and not done:
+                    if jl >= 0 and gl["act"][jl] == RECOVER:
+                        pending = True
+                    if pending and not halt[t]:
+                        fire[t], done, pending = True, True, False
+                done_at[t] = done
+            self._fol[c] = {"lead": lead, "fire": fire, "done": done_at}
 
     def _build(self, c):
         r = self.rets[c]
@@ -204,6 +247,9 @@ class TrendBacktest:
             acct.buy_max(acct.cash, LP[si], LOT[si])
         elif st0 == WAIT and k0 > 0:
             acct.buy_max(cash_at_exit * k0 / p.pyramid_levels, LP[si], LOT[si])
+        fol = self._fol.get(asset)
+        if fol is not None and st0 != HOLD and fol["done"][si]:
+            acct.buy_max(acct.cash, LP[si], LOT[si])          # 這一輪已經跟著先轉回：剩下的現金都已買進
         eq = np.empty(ei - si + 1)
         eq[0] = acct.value(LP[si], LOT[si])
         events = []
@@ -225,6 +271,12 @@ class TrendBacktest:
                 events.append({"日期": self.rets.index[t].date(), "動作": ACTION_NAME[int(a)]
                                + (f" 第 {int(layers[j])} 層" if a == ADD else ""),
                                "價格": lp / 1000, "持有張數": acct.lots(lot), "淨值": acct.value(lp, lot)})
+            if fol is not None and fol["fire"][t]:
+                n0 = acct.lots(lot)
+                acct.buy_max(acct.cash, lp, lot)            # 先到先轉回：剩下的現金全部買進
+                if keep_events and acct.lots(lot) > n0:     # 現金不夠買一張（例如兩層都接滿了）就不記
+                    events.append({"日期": self.rets.index[t].date(), "動作": f"{fol['lead']} 先轉回，跟著買進",
+                                   "價格": lp / 1000, "持有張數": acct.lots(lot), "淨值": acct.value(lp, lot)})
             eq[t - si] = acct.value(lp, lot)
         # 期末賣出（扣成本），跟買進持有一樣
         eq[-1] = acct.final_value(LP[ei], LOT[ei])
