@@ -58,6 +58,65 @@ def write_data(d: Path, close: np.ndarray):
     return dates
 
 
+def write_paths(d: Path, paths: dict):
+    """每檔各自的價格路徑（沒給的跟 00631L 一樣）。"""
+    base = np.asarray(paths["00631L"], dtype=float)
+    dates = write_data(d, base)
+    for code in ("0050", "00631L", "00675L", "00685L"):
+        close = np.asarray(paths.get(code, base), dtype=float)
+        r = np.concatenate([[np.nan], close[1:] / close[:-1] - 1])
+        pd.DataFrame({"ret": r, "adj_close": 1.0, "is_synthetic": 0}, index=dates
+                     ).rename_axis("date").to_csv(d / f"long/{code}_long.csv")
+        pd.DataFrame({"close": close}, index=dates).rename_axis("date").to_csv(d / f"{code}.csv")
+    return dates
+
+
+class TestFollow(unittest.TestCase):
+    """先到先轉回：0050 比正2 先轉回時，正2 剩下的現金當天全部買進。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        # 兩檔第 8 天一起出場；第 9 天 0050 強反彈轉回（13 > 快線 12.17 × 1.03），正2 還在 10 元、沒有動作；
+        # 第 10 天正2 8 元接刀第 1 層；第 11 天正2 10 元強反彈轉回
+        lead = [10] * 5 + [11, 12, 13, 10.5, 13] + [13] * 24
+        fol = [10] * 5 + [11, 12, 13, 10.5, 10.0, 8.0] + [10] * 23
+        self.dates = write_paths(Path(self.tmp.name), {"0050": lead, "00631L": fol})
+        self.bh = BuyHold(self.tmp.name, cost=NO_COST, capital=1_000_000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_is_pure(self):
+        tb = TrendBacktest(self.bh, {c: P for c in self.bh.rets.columns})
+        self.assertEqual(tb.follow, {})
+        res = tb.run("00631L", self.dates[0], self.dates[-1])
+        # 第 8 天 10.5 元出場 → 95.5 萬；第 10 天 8 元：477,500 → 59 張（472,000）；第 11 天 10 元：483,000 → 48 張，剩 3,000
+        self.assertAlmostEqual(res.equity.iloc[-1], 3_000 + 107_000 * 10)
+
+    def test_follow_buys_all_cash(self):
+        tb = TrendBacktest(self.bh, {c: P for c in self.bh.rets.columns}, follow="0050")
+        self.assertEqual(tb.follow, {"00631L": "0050", "00675L": "0050", "00685L": "0050"})   # 0050 自己不跟
+        res = tb.run("00631L", self.dates[0], self.dates[-1])
+        D, eq = self.dates, res.equity
+        # 第 9 天 0050 先轉回：95.5 萬 10 元買 95 張（950,000），剩 5,000；之後接刀、轉回都買不起一張
+        self.assertAlmostEqual(eq[D[9]], 5_000 + 95_000 * 10.0)
+        self.assertAlmostEqual(eq.iloc[-1], 5_000 + 95_000 * 10)
+        self.assertEqual(list(res.events["動作"]), ["轉回續抱", "出場", "0050 先轉回，跟著買進", "接刀 第 1 層", "轉回續抱"])
+        self.assertEqual(list(res.events["持有張數"]), [90, 0, 95, 95, 95])
+        # 0050 自己的結果不受影響
+        pure = TrendBacktest(self.bh, {c: P for c in self.bh.rets.columns})
+        self.assertTrue(np.allclose(tb.run("0050", D[0], D[-1]).equity, pure.run("0050", D[0], D[-1]).equity))
+
+    def test_follow_start_mid_round(self):
+        tb = TrendBacktest(self.bh, {c: P for c in self.bh.rets.columns}, follow="0050")
+        # 從第 10 天開始（已接 1 層、這一輪已經跟過）：50 萬 8 元買 62 張，剩下 504,000 也已經買進 63 張
+        res = tb.run("00631L", self.dates[10], self.dates[-1])
+        self.assertEqual((res.start_status, res.start_layers), ("接刀中", 1))
+        self.assertAlmostEqual(res.equity.iloc[-1], 125_000 * 10)
+        pure = TrendBacktest(self.bh, {c: P for c in self.bh.rets.columns})
+        self.assertAlmostEqual(pure.run("00631L", self.dates[10], self.dates[-1]).equity.iloc[-1], 4_000 + 112_000 * 10)
+
+
 class TestTrendBacktest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

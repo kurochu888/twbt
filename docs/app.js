@@ -1,10 +1,10 @@
 // 介面：讀設定 → 呼叫 engine.js 計算 → 畫結果
-import * as E from './engine.js?v=2312169c8d';
-import { LineChart, ScatterChart } from './plot.js?v=2312169c8d';
+import * as E from './engine.js?v=2cf008d0a4';
+import { LineChart, ScatterChart } from './plot.js?v=2cf008d0a4';
 
 // 版本號：tools/stamp_version.py 自動蓋上（日期 · 程式內容的 hash，跟 finance-app 一樣不手動編號）
-const BUILD_HASH = '2312169c8d';
-const BUILD_DATE = '2026-11-06';
+const BUILD_HASH = '2cf008d0a4';
+const BUILD_DATE = '2026-12-22';
 
 const ORDER = ['TAIEX', '0050', '00631L', '00675L', '00685L'];
 const LABEL = { TAIEX: '大盤（含息）', '0050': '0050', '00631L': '00631L 台灣50正2', '00675L': '00675L 加權正2', '00685L': '00685L 群益加權正2' };
@@ -18,7 +18,7 @@ const state = {
   mode: 'period', assets: new Set(ORDER), capital: 1_000_000, discount: 1, useSyn: true, excess: true,
   start: '2000-01-01', end: '', rollYears: 10, rndN: 500, rndMin: 5, rndMax: 15, seed: 42,
   metric: 'cagr', log: true,
-  strategy: 'bh', trendCustom: { 1: {}, 2: {} }, signalPrice: 'raw', chartAsset: '00631L',
+  strategy: 'bh', trendCustom: { 1: {}, 2: {} }, signalPrice: 'raw', follow: false, chartAsset: '00631L',
   mcN: 1000, mcYears: 10, mcSeed: 1, mcBlock: 120, mcMetric: 'cagr',
   rbWeights: { '0050': 0, '00631L': 50, '00675L': 0, '00685L': 0, CASH: 50 }, rbFreq: 'Q', rbBand: 5, rbCash: 1, rbTrend: false,
   robAsset: '00631L', robGrid: 'exit', robObj: 'cagr', robSplit: '2010-01-01', robWfStart: '2000-01-01', robWfStep: 5, robMetric: 'cagr',
@@ -101,7 +101,7 @@ function sanitize() {
   const pick = (k, list) => { if (!list.includes(state[k])) state[k] = D[k]; };
   const bool = k => { if (typeof state[k] !== 'boolean') state[k] = D[k]; };
   num('capital', 1, 1e12, true); pick('discount', [1, 0.6, 0.5, 0.38, 0.28, 0]);
-  bool('useSyn'); bool('excess'); bool('log'); bool('rbTrend');
+  bool('useSyn'); bool('excess'); bool('log'); bool('rbTrend'); bool('follow');
   num('rollYears', 1, 30, true); num('rndN', 10, 5000, true); num('rndMin', 0.5, 30); num('rndMax', 0.5, 30); num('seed', -1e9, 1e9, true);
   num('mcN', 100, MC_MAX, true); num('mcYears', 1, 30, true); num('mcSeed', -1e9, 1e9, true); pick('mcBlock', [1, 20, 60, 120, 250]);
   num('rbBand', 0, 50); num('rbCash', 0, 10);
@@ -200,6 +200,8 @@ function buildControls() {
   buildParams();
   $('signalPrice').value = state.signalPrice;
   $('signalPrice').addEventListener('change', () => { state.signalPrice = $('signalPrice').value; changed(); });
+  $('follow').checked = state.follow;
+  $('follow').addEventListener('change', () => { state.follow = $('follow').checked; changed(); });
   $('resetParams').addEventListener('click', () => {
     state.trendCustom = { 1: {}, 2: {} }; buildParams(); changed();
   });
@@ -273,6 +275,7 @@ function syncStrategyUI() {
   $('robustTab').hidden = !trend;
   if ((!(trend || rebal) && state.mode === 'mc') || (!trend && state.mode === 'robust')) { state.mode = 'period'; showMode(); }
   $('trendCard').hidden = !(trend || (rebal && state.rbTrend));
+  $('followWrap').hidden = !trend;
   $('rebalCard').hidden = !rebal;
   $('assetsField').hidden = rebal;
   const chip = $('assets').querySelector('[data-code="TAIEX"]');
@@ -291,6 +294,7 @@ function opts() {
   return {
     useSynthetic: state.useSyn, tw50Excess: state.excess, capital: state.capital,
     cost: E.makeCost({ discount: state.discount }), signalPrice: state.signalPrice,
+    follow: state.strategy === 'trend' && state.follow,   // 先到先轉回：只用在自訂／滾動／隨機區間的均線策略
   };
 }
 const codes = () => ORDER.filter(c => state.assets.has(c) && !(state.strategy === 'trend' && c === 'TAIEX'));
@@ -797,8 +801,8 @@ function rangeBars(items, M) {
 }
 
 // ---------- 均線趨勢：自訂區間 ----------
-const ACT_LABEL = { 1: '轉回續抱', 2: '接刀', 3: '出場' };
-const ACT_SHAPE = { 1: 'dot', 2: 'up', 3: 'down' };
+const ACT_LABEL = { 1: '轉回續抱', 2: '接刀', 3: '出場', 4: '0050 先轉回，跟著買進' };
+const ACT_SHAPE = { 1: 'dot', 2: 'up', 3: 'down', 4: 'dot' };
 
 function renderTrendPeriod(res) {
   destroyCharts();

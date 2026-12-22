@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2312169c8d">
+<link rel="stylesheet" href="style.css?v=2cf008d0a4">
 </head>
 <body>
 <button class="update-banner" id="updateBanner" type="button" hidden>🔄 有新版本，點這裡更新</button>
@@ -99,6 +99,7 @@
         <li>資料一開始還沒進場（觀望），第一次轉回續抱或接刀時才買。回測區間從中間開始時，照當時的狀態建立部位（續抱 = 全買、接刀已接 k 層 = 買 k ÷ 層數）。</li>
         <li>整張交易（一張 1000 股），買不滿一張的錢留在現金。0050 配息發現金，續抱中除息那天夠買一張就再投入。</li>
         <li>當天收盤成交（台股盤後定價交易用收盤價）。每檔標的各自一筆錢，彼此不影響。大盤是指數不能交易，不跑策略。</li>
+        <li>選用「正2 先到先轉回」：正2 不在續抱時，0050 先轉回續抱 → 正2 剩下的現金當天全部買進；之後正2 自己的訊號照常（接刀買不起就不買、正2 自己轉回時買剩下的現金）。</li>
       </ol>
     </details>
     <div class="params" id="params"></div>
@@ -112,6 +113,11 @@
       <button class="btn" id="resetParams" type="button">恢復預設</button>
     </div>
     <p class="hint">只影響 0050：除息那天股價下跌，均線看得到。損益一律含配息。</p>
+    <label class="switch" id="followWrap">
+      <input id="follow" type="checkbox">
+      <span class="track" aria-hidden="true"></span>
+      <span><b>正2 先到先轉回</b><small>正2 出場後，0050 比正2 先轉回續抱的那天，正2 剩下的現金全部買進，不等正2 自己轉回；正2 先轉回就照原本規則。每一輪最多一次。只用在自訂、滾動、隨機區間，蒙地卡羅和參數穩健性照原本規則。</small></span>
+    </label>
   </section>
 
   <nav class="tabs" role="tablist" aria-label="回測方式">
@@ -348,6 +354,6 @@
   </section>
 </main>
 
-<script type="module" src="app.js?v=2312169c8d"></script>
+<script type="module" src="app.js?v=2cf008d0a4"></script>
 </body>
 </html>
