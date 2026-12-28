@@ -7,6 +7,7 @@ from twbt.backtest.trend import TrendBacktest, TrendParams, LEVERAGE
 from twbt.backtest.rebalance import RebalBacktest, RebalConfig
 from twbt.backtest.metrics import summarize
 from twbt.backtest.robust import ParamSweep, GRIDS
+from twbt.backtest.dca import DcaBacktest
 rnd = random.Random(int(sys.argv[2]))
 rnd_fol = random.Random(int(sys.argv[2]) + 1)   # 先到先轉回另外抽，不改到原本各組的亂數
 D2 = dict(maFast=120, maSlow=240, exitBuffer=0.90, recoverSlope=1.001, recoverStrong=1.02, pyramidGap=0.15, pyramidLevels=2)
@@ -47,6 +48,13 @@ for k in range(8):
                       excess=rnd.random() < 0.7, disc=rnd.choice([1, 0.6, 0]), capital=rnd.choice([1_000_000, 300_000]), sp=rnd.choice(["raw", "adjusted"]),
                       custom={"1": rand_params(1), "2": rand_params(2)}, split=rnd.choice(["2005-01-01", "2010-01-01", "2018-06-01"]),
                       ws=rnd.choice(["1998-01-01", "2000-01-01", "2012-01-01"]), step=rnd.choice([2, 3, 5]), obj=rnd.choice(["cagr", "calmar"])))
+# 定期定額：另外 20 組，也用自己的亂數
+rnd_dca = random.Random(int(sys.argv[2]) + 2)
+for k in range(20):
+    cases.append(dict(type="dca", asset=rnd_dca.choice(["0050", "00631L", "00675L", "00685L"]), start=f"{rnd_dca.choice([1989, 1995, 2003, 2012, 2017, 2020, 2025])}-{rnd_dca.randint(1, 12):02d}-{rnd_dca.randint(1, 28):02d}",
+                      end=rnd_dca.choice(["2027-01-01", "2026-03-15", "2021-08-02"]), syn=rnd_dca.random() < 0.7, excess=rnd_dca.random() < 0.7, disc=rnd_dca.choice([1, 0.6, 0.28, 0]), capital=1_000_000, sp="raw",
+                      custom={"1": {}, "2": {}}, amount=rnd_dca.choice([3000, 10000, 50000]), ma=rnd_dca.choice([20, 60, 120, 240]), band=rnd_dca.choice([0.02, 0.05, 0.1]),
+                      check=rnd_dca.choice(["daily", "daily", "monthly"]), lower=rnd_dca.random() < 0.7, cash=rnd_dca.choice([0, 0.015]), roll=rnd_dca.choice([None, 3, 10])))
 out = []
 for c in cases:
     r = {"case": c}
@@ -71,6 +79,16 @@ for c in cases:
                 except ValueError: res[code] = None
             r["period"] = res
             if c["roll"]: w = tb.rolling(c["roll"]); r["roll"] = {k: [len(v), float(v["策略年化"].median()), float(v["策略最長套牢"].median()), float(v["持有最長套牢"].median())] for k, v in w.groupby("標的")} if len(w) else {}
+        elif c["type"] == "dca":
+            db = DcaBacktest(bh, c["amount"], c["ma"], c["band"], c["check"], c["lower"], TaiwanCost(discount=c["disc"], min_fee=1.0), c["cash"])
+            try:
+                x = db.run(c["asset"], c["start"], c["end"])
+                r["period"] = [str(x["time"]["value"].index[0].date())] + [None if v != v else float(v) for p in ("time", "band") for v in x[p]["stats"].values()]
+            except ValueError: r["period"] = None
+            if c["roll"]:
+                try: w = db.rolling(c["asset"], c["roll"])
+                except ValueError: w = []
+                r["roll"] = [len(w)] + ([float(w[k].sum()) for k in ("準時IRR", "均線IRR", "期末差")] if len(w) else [])
         elif c["type"] == "robust":
             tb = TrendBacktest(bh, params, signal_price=c["sp"])
             ps = ParamSweep(tb, c["asset"], GRIDS[ROB[c["grid"]]][LEVERAGE[c["asset"]]])

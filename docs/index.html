@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2cf008d0a4">
+<link rel="stylesheet" href="style.css?v=339a915afe">
 </head>
 <body>
 <button class="update-banner" id="updateBanner" type="button" hidden>🔄 有新版本，點這裡更新</button>
@@ -31,6 +31,7 @@
         <button type="button" data-s="bh" aria-pressed="true">買進持有</button>
         <button type="button" data-s="trend" aria-pressed="false">均線趨勢</button>
         <button type="button" data-s="rebal" aria-pressed="false">再平衡</button>
+        <button type="button" data-s="dca" aria-pressed="false">定期定額</button>
       </div>
     </div>
     <div class="field" id="assetsField">
@@ -38,7 +39,7 @@
       <div class="chips" id="assets"></div>
     </div>
     <div class="grid2">
-      <label class="field">
+      <label class="field" id="capitalField">
         <span class="label">投入金額（元）</span>
         <input id="capital" type="text" inputmode="numeric" value="1,000,000">
       </label>
@@ -63,6 +64,26 @@
       <input id="excess" type="checkbox" checked>
       <span class="track" aria-hidden="true"></span>
       <span><b>模擬段：台灣50 每年贏大盤 <span id="gapText">1.4%</span></b><small>這是 2010 年後的實測差距，主要來自台積電；關掉 = 保守情境，假設上市前和大盤一樣</small></span>
+    </label>
+  </section>
+
+  <section class="card" id="dcaCard" hidden aria-labelledby="h-dca">
+    <h2 id="h-dca">定期定額</h2>
+    <p class="hint" style="margin:0 0 12px" id="dcaRule"></p>
+    <div class="grid3">
+      <label class="field"><span class="label">每月投入（元）</span><input id="dcaAmount" type="number" min="100" max="10000000" step="1000" inputmode="numeric"></label>
+      <label class="field"><span class="label">均線（日）</span><input id="dcaMa" type="number" min="2" max="500" step="1" inputmode="numeric"></label>
+      <label class="field"><span class="label">離均線 ±%</span><input id="dcaBand" type="number" min="0.5" max="50" step="0.5" inputmode="decimal"></label>
+    </div>
+    <div class="grid2">
+      <label class="field"><span class="label">多久檢查一次</span>
+        <select id="dcaCheck"><option value="daily">每個交易日</option><option value="monthly">只在每月投入日</option></select></label>
+      <label class="field"><span class="label">等待的現金年利率 %</span><input id="dcaCash" type="number" min="0" max="10" step="0.1" inputmode="decimal"></label>
+    </div>
+    <label class="switch">
+      <input id="dcaLower" type="checkbox">
+      <span class="track" aria-hidden="true"></span>
+      <span><b>跌破均線太多也不買</b><small>開著 = 要在均線上下範圍內才買；關掉 = 只要沒有高於均線太多就買，跌再深也買</small></span>
     </label>
   </section>
 
@@ -207,7 +228,7 @@
     <details>
       <summary>1. 快速上手（三步驟）</summary>
       <ol>
-        <li><b>選策略</b>：買進持有（買了就放著）、均線趨勢（照均線出場／接刀）、再平衡（固定比例定期調回）。</li>
+        <li><b>選策略</b>：買進持有（買了就放著）、均線趨勢（照均線出場／接刀）、再平衡（固定比例定期調回）、定期定額（每月固定投入，比較準時買跟等到半年線附近才買）。</li>
         <li><b>選回測方式</b>：自訂區間（看一段特定期間）、滾動區間（同樣長度的所有期間都跑一遍）、隨機區間（隨機抽很多段）、蒙地卡羅（用歷史拼出沒發生過的行情）、參數穩健性（均線參數換一換結果差多少）。</li>
         <li><b>看結果</b>：改任何設定都會自動重算（蒙地卡羅除外，要按「開始模擬」）。結果在設定下方，圖可以用手指按住看每一天的數字。</li>
       </ol>
@@ -216,9 +237,9 @@
 
     <details>
       <summary>2. 共同設定</summary>
-      <p><b>所有策略都是整張交易（一張 = 1000 股）</b>，跟實際下單一樣：買進時買「錢夠買的最多張數」（含手續費），買不滿一張的零頭留在現金。價格用當時的實際收盤價（分割前一張 = 分割前的 1000 股）。0050 的配息發現金，除息那天現金夠買一張就再買進（配息再投入）。手續費、證交稅四捨五入到整數元。</p>
+      <p><b>除了定期定額用零股，其他策略都是整張交易（一張 = 1000 股）</b>，跟實際下單一樣：買進時買「錢夠買的最多張數」（含手續費），買不滿一張的零頭留在現金。價格用當時的實際收盤價（分割前一張 = 分割前的 1000 股）。0050 的配息發現金，除息那天現金夠買一張就再買進（配息再投入）。手續費、證交稅四捨五入到整數元。</p>
       <dl class="doc">
-        <dt>策略</dt><dd>買進持有／均線趨勢／再平衡。選均線趨勢會多出「均線趨勢策略」卡片；選再平衡會多出「再平衡策略」卡片（再平衡打開「搭配均線訊號」時，均線卡片也會出現）。</dd>
+        <dt>策略</dt><dd>買進持有／均線趨勢／再平衡／定期定額。選均線趨勢會多出「均線趨勢策略」卡片；選再平衡會多出「再平衡策略」卡片（再平衡打開「搭配均線訊號」時，均線卡片也會出現）。</dd>
         <dt>標的</dt><dd>大盤（含息）、0050、00631L、00675L、00685L，可複選，點一下切換。「大盤」是加權報酬指數，只當比較基準：不能交易、不扣成本，均線策略也不跑它。再平衡策略不用這一欄，改在比例欄位設定。</dd>
         <dt>投入金額</dt><dd>期初一次投入多少錢。整張交易時金額越小，零頭（買不滿一張的現金）占比越高，結果越偏離理論報酬；買不起一張時那一檔整段都是現金（結果上方會提醒）。一張的價格：0050 約 10 萬、00631L 約 3～4 萬、00675L 約 30 萬、00685L 約 1 萬（2026 年 11 月）。最低手續費 20 元也是金額越小影響越大。</dd>
         <dt>手續費折扣</dt><dd>券商手續費 0.1425% × 折扣，每筆最低 20 元；「免手續費」= 完全不收。賣出另外收 ETF 證交稅 0.1%（這個沒有折扣）。</dd>
@@ -287,7 +308,20 @@
     </details>
 
     <details>
-      <summary>6. 結果的指標怎麼看</summary>
+      <summary>6. 定期定額的規則與數字</summary>
+      <p>每月第一個交易日都拿到同樣一筆錢，兩種做法只差在什麼時候買：<b>準時買</b> = 當天收盤就買；<b>等均線</b> = 先放現金累積，收盤進到均線附近的範圍，就把累積的現金一次全部買進。</p>
+      <dl class="doc">
+        <dt>交易方式</dt><dd>零股（1 股為單位）、當天收盤價成交，手續費照折扣、每筆最低 1 元；配息跟下一次買進一起投入；期末全部賣出（扣手續費、證交稅）。分割暫停交易的日子不買。</dd>
+        <dt>均線</dt><dd>各檔看自己的價格（只還原分割、不還原配息）。半年線 = 120 日。均線算不出來之前不開始，起點會自動延後，兩種做法同一天開始。</dd>
+        <dt>年化（IRR）</dt><dd>考慮每筆錢投入時間的年化報酬，等待中的現金也算在內。不能直接跟「買進持有」的年化比，因為錢是分批投入的。</dd>
+        <dt>最大回撤</dt><dd>先把每月投入的影響拿掉再算，不然新投入的錢會把跌幅蓋掉。</dd>
+        <dt>最低帳面損益</dt><dd>總資產比已投入本金最多少了幾 %（投入滿一年後才算）。</dd>
+        <dt>平均現金占比</dt><dd>等待中的現金平均占總資產多少。這個數字很小時，兩種做法的回撤就不會差多少。</dd>
+      </dl>
+    </details>
+
+    <details>
+      <summary>7. 結果的指標怎麼看</summary>
       <dl class="doc">
         <dt>總報酬</dt><dd>期末 ÷ 投入金額 − 1，已扣所有交易成本，含配息（零頭與配息現金也算在內）。</dd>
         <dt>年化報酬</dt><dd>換算成平均每年幾 %（複利），不同長度的區間可以互相比較。</dd>
@@ -306,7 +340,7 @@
     </details>
 
     <details>
-      <summary>7. 參數穩健性（均線策略才有）</summary>
+      <summary>8. 參數穩健性（均線策略才有）</summary>
       <p>回答「均線參數是真的有效，還是剛好貼合過去」。所有參數組合都從同一天開始（均線最長的那組算得出來的那天），跑到最新一天，扣手續費與證交稅、整張交易。各段的績效從同一條淨值切出來，不含每段期初買、期末賣的成本。</p>
       <dl class="doc">
         <dt>掃描哪兩個參數</dt><dd>快線 × 出場乘數、接刀間距 × 層數、轉回斜率 × 強反彈，三選一；沒在掃的參數照「均線趨勢策略」卡片的設定。你的設定剛好在格子上時會標 ★。</dd>
@@ -318,7 +352,7 @@
     </details>
 
     <details>
-      <summary>8. 常見問題與注意事項</summary>
+      <summary>9. 常見問題與注意事項</summary>
       <ul>
         <li><b>為什麼報酬比「理論報酬」低一點？</b>整張交易買不滿一張的錢、還沒湊到一張的配息都放現金沒有在賺。本金越小影響越大：100 萬時一年少約 0.01～0.25 個百分點；10 萬時可能少好幾個百分點（只買得起一張，剩下都是現金）。</li>
         <li><b>再平衡 100% 一檔、跟買進持有不一樣？</b>正常。買進持有買完就不動，剩的零頭一直是現金；再平衡的目標是 100% 投入，價格跌到零頭夠買一張時，下一次調整就會買進。</li>
@@ -336,7 +370,7 @@
     </details>
 
     <details>
-      <summary>9. 資料來源與處理方式</summary>
+      <summary>10. 資料來源與處理方式</summary>
       <ul>
         <li>資料：證交所官方日成交資料、加權指數（1990 年起）、發行量加權股價報酬指數（2003 年起）、除權除息計算結果。每個交易日自動抓取更新。</li>
         <li>除權息還原：用證交所公布的除權息參考價計算還原因子，配息再投入。分割（0050 2025 年一拆四、00631L 2026 年一拆二十二）已還原；分割暫停交易期間報酬視為 0，那幾天也不交易、不算進均線。</li>
@@ -354,6 +388,6 @@
   </section>
 </main>
 
-<script type="module" src="app.js?v=2cf008d0a4"></script>
+<script type="module" src="app.js?v=339a915afe"></script>
 </body>
 </html>

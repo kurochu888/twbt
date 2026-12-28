@@ -216,7 +216,7 @@ w = ps.walk_forward("2000-01-01", 5)  # w["每段"]、w["淨值"]、w["摘要"]
 
 ## 定期定額：準時買 vs 等到半年線附近才買
 
-`twbt/backtest/dca.py`、`python scripts/dca.py`（只有 Python 版，網頁沒有）。每月第一個交易日拿到 10,000 元：
+網頁策略選「定期定額」（自訂、滾動、隨機區間），或 `python scripts/dca.py`（`twbt/backtest/dca.py`、`docs/engine.js` 同一套，`tools/crosscheck.sh` 對照）。每月第一個交易日拿到 10,000 元：
 
 - **準時買**：當天收盤就買
 - **等半年線**：先放現金累積，每個交易日收盤檢查，收盤在 120 日均線 ±5% 以內就把累積的現金全部買進

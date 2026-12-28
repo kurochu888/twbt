@@ -1,10 +1,10 @@
 // 介面：讀設定 → 呼叫 engine.js 計算 → 畫結果
-import * as E from './engine.js?v=2cf008d0a4';
-import { LineChart, ScatterChart } from './plot.js?v=2cf008d0a4';
+import * as E from './engine.js?v=339a915afe';
+import { LineChart, ScatterChart } from './plot.js?v=339a915afe';
 
 // 版本號：tools/stamp_version.py 自動蓋上（日期 · 程式內容的 hash，跟 finance-app 一樣不手動編號）
-const BUILD_HASH = '2cf008d0a4';
-const BUILD_DATE = '2026-12-22';
+const BUILD_HASH = '339a915afe';
+const BUILD_DATE = '2026-12-28';
 
 const ORDER = ['TAIEX', '0050', '00631L', '00675L', '00685L'];
 const LABEL = { TAIEX: '大盤（含息）', '0050': '0050', '00631L': '00631L 台灣50正2', '00675L': '00675L 加權正2', '00685L': '00685L 群益加權正2' };
@@ -22,6 +22,7 @@ const state = {
   mcN: 1000, mcYears: 10, mcSeed: 1, mcBlock: 120, mcMetric: 'cagr',
   rbWeights: { '0050': 0, '00631L': 50, '00675L': 0, '00685L': 0, CASH: 50 }, rbFreq: 'Q', rbBand: 5, rbCash: 1, rbTrend: false,
   robAsset: '00631L', robGrid: 'exit', robObj: 'cagr', robSplit: '2010-01-01', robWfStart: '2000-01-01', robWfStep: 5, robMetric: 'cagr',
+  dcaAmount: 10000, dcaMa: 120, dcaBand: 5, dcaCheck: 'daily', dcaCash: 0, dcaLower: true, dcaMetric: 'cagr',
 };
 const DEFAULTS = { ...state, assets: new Set(ORDER), rbWeights: { ...state.rbWeights } };
 
@@ -101,11 +102,13 @@ function sanitize() {
   const pick = (k, list) => { if (!list.includes(state[k])) state[k] = D[k]; };
   const bool = k => { if (typeof state[k] !== 'boolean') state[k] = D[k]; };
   num('capital', 1, 1e12, true); pick('discount', [1, 0.6, 0.5, 0.38, 0.28, 0]);
-  bool('useSyn'); bool('excess'); bool('log'); bool('rbTrend'); bool('follow');
+  bool('useSyn'); bool('excess'); bool('log'); bool('rbTrend'); bool('follow'); bool('dcaLower');
   num('rollYears', 1, 30, true); num('rndN', 10, 5000, true); num('rndMin', 0.5, 30); num('rndMax', 0.5, 30); num('seed', -1e9, 1e9, true);
   num('mcN', 100, MC_MAX, true); num('mcYears', 1, 30, true); num('mcSeed', -1e9, 1e9, true); pick('mcBlock', [1, 20, 60, 120, 250]);
   num('rbBand', 0, 50); num('rbCash', 0, 10);
-  pick('strategy', ['bh', 'trend', 'rebal']); pick('mode', ['period', 'rolling', 'random', 'mc', 'robust']);
+  num('dcaAmount', 100, 1e7, true); num('dcaMa', 2, 500, true); num('dcaBand', 0.5, 50); num('dcaCash', 0, 10);
+  pick('dcaCheck', ['daily', 'monthly']); pick('dcaMetric', Object.keys(DCA_METRICS));
+  pick('strategy', ['bh', 'trend', 'rebal', 'dca']); pick('mode', ['period', 'rolling', 'random', 'mc', 'robust']);
   pick('robAsset', ['0050', '00631L', '00675L', '00685L']); pick('robGrid', Object.keys(E.ROBUST_GRIDS)); pick('robObj', ['cagr', 'calmar']);
   pick('robMetric', Object.keys(ROB_METRICS)); num('robWfStep', 1, 10, true);
   pick('signalPrice', ['raw', 'adjusted']); pick('metric', Object.keys(METRICS)); pick('mcMetric', ['cagr', 'mdd', 'total']);
@@ -206,6 +209,7 @@ function buildControls() {
     state.trendCustom = { 1: {}, 2: {} }; buildParams(); changed();
   });
   buildRebalControls();
+  buildDcaControls();
   syncStrategyUI();
 
   // 蒙地卡羅：改設定不自動跑（比較久），按按鈕才跑
@@ -268,8 +272,8 @@ function buildParams() {
 }
 
 function syncStrategyUI() {
-  const trend = state.strategy === 'trend', rebal = state.strategy === 'rebal';
-  $('stratName').textContent = trend ? '均線趨勢（接刀）' : rebal ? '再平衡' : '買進持有';
+  const trend = state.strategy === 'trend', rebal = state.strategy === 'rebal', dca = state.strategy === 'dca';
+  $('stratName').textContent = trend ? '均線趨勢（接刀）' : rebal ? '再平衡' : dca ? '定期定額' : '買進持有';
   $('strategySeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === state.strategy));
   $('mcTab').hidden = !(trend || rebal);
   $('robustTab').hidden = !trend;
@@ -277,9 +281,11 @@ function syncStrategyUI() {
   $('trendCard').hidden = !(trend || (rebal && state.rbTrend));
   $('followWrap').hidden = !trend;
   $('rebalCard').hidden = !rebal;
+  $('dcaCard').hidden = !dca;
+  $('capitalField').hidden = dca;
   $('assetsField').hidden = rebal;
   const chip = $('assets').querySelector('[data-code="TAIEX"]');
-  if (chip) { chip.disabled = trend; chip.title = trend ? '大盤是指數不能交易，策略模式不列入' : ''; }
+  if (chip) { chip.disabled = trend || dca; chip.title = trend || dca ? '大盤是指數不能交易，這個策略不列入' : ''; }
 }
 
 function showMode() {
@@ -297,13 +303,14 @@ function opts() {
     follow: state.strategy === 'trend' && state.follow,   // 先到先轉回：只用在自訂／滾動／隨機區間的均線策略
   };
 }
-const codes = () => ORDER.filter(c => state.assets.has(c) && !(state.strategy === 'trend' && c === 'TAIEX'));
+const codes = () => ORDER.filter(c => state.assets.has(c) && !((state.strategy === 'trend' || state.strategy === 'dca') && c === 'TAIEX'));
 
 function run() {
   $('excessRow').classList.toggle('disabled', !state.useSyn);
   const t0 = performance.now();
   try {
     if (state.strategy === 'rebal') runRebal();
+    else if (state.strategy === 'dca') runDca();
     else if (state.strategy === 'trend') runTrend();
     else if (state.mode === 'period') renderPeriod(E.period(DATA, codes(), state.start, state.end, opts()));
     else if (state.mode === 'rolling') {
@@ -1323,6 +1330,163 @@ function renderMCCompare(m) {
     <div class="tbl-wrap"><table><thead><tr><th>每段平均長度</th>${list.map(c => `<th><span class="dot" style="background:${color(c)}"></span>${SHORT[c]}</th>`).join('')}</tr></thead>
     <tbody>${blocks.map(b => `<tr><td class="lbl">${BLOCK_LABEL[b]}${b === 1 ? '<br><small>沒有趨勢（對照）</small>' : ''}</td>${list.map(c => cell(b, c)).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="hint" style="margin-top:10px">怎麼看：每天打亂時，行情裡沒有趨勢，策略的報酬優勢應該消失；區塊越長、保留越多趨勢，策略越容易贏。真實台股在 1～6 個月的尺度上有趨勢延續，「約 3 個月」到「約半年」那兩列最接近現實。回撤比較小這件事在每一列都成立，是這個策略最穩的好處。</p></section>`;
+}
+
+// ---------- 定期定額 ----------
+const DCA_METRICS = {
+  cagr: { label: '年化（IRR）', a: 'timeCagr', b: 'bandCagr', sign: true },
+  mdd: { label: '最大回撤', a: 'timeMdd', b: 'bandMdd', sign: false },
+  total: { label: '總損益', a: 'timeTotal', b: 'bandTotal', sign: true },
+};
+const maName = () => state.dcaMa === 120 ? '半年線' : state.dcaMa === 240 ? '年線' : `${state.dcaMa} 日線`;
+const dcaCfg = () => ({ amount: state.dcaAmount, ma: state.dcaMa, band: state.dcaBand / 100, check: state.dcaCheck, lower: state.dcaLower, cashRate: state.dcaCash / 100 });
+const dcaOpts = () => ({ ...opts(), cost: E.makeCost({ discount: state.discount, minFee: 1 }) });   // 零股、定期定額：最低手續費 1 元
+
+function dcaRuleText() {
+  const range = state.dcaLower ? `${maName()} ±${state.dcaBand}% 以內` : `不高於${maName()} ${state.dcaBand}%`;
+  $('dcaRule').innerHTML = `每月第一個交易日投入 ${money(state.dcaAmount)} 元。<b>準時買</b>：當天收盤就買。<b>等均線</b>：先存現金，${state.dcaCheck === 'daily' ? '每個交易日' : '每月投入日'}收盤${state.dcaLower ? '在' : ''}${range}，就把累積的現金全部買進。`;
+}
+function buildDcaControls() {
+  for (const [id, lo, hi, int] of [['dcaAmount', 100, 1e7, true], ['dcaMa', 2, 500, true], ['dcaBand', 0.5, 50, false], ['dcaCash', 0, 10, false]]) {
+    $(id).value = state[id];
+    $(id).addEventListener('input', () => { const v = clampNum($(id).value, lo, hi); if (v !== null) { state[id] = int ? Math.round(v) : v; dcaRuleText(); changed(); } });
+    $(id).addEventListener('change', () => { $(id).value = state[id]; });
+  }
+  $('dcaCheck').value = state.dcaCheck;
+  $('dcaCheck').addEventListener('change', () => { state.dcaCheck = $('dcaCheck').value; dcaRuleText(); changed(); });
+  $('dcaLower').checked = state.dcaLower;
+  $('dcaLower').addEventListener('change', () => { state.dcaLower = $('dcaLower').checked; dcaRuleText(); changed(); });
+  dcaRuleText();
+}
+
+function runDca() {
+  const list = codes();
+  if (!list.length) { destroyCharts(); $('results').innerHTML = '<div class="warn">大盤不能交易，請再選一檔 ETF。</div>'; return; }
+  if (state.mode === 'period') { renderDcaPeriod(E.dcaPeriod(DATA, list, state.start, state.end, dcaCfg(), dcaOpts())); return; }
+  if (state.mode === 'rolling') {
+    renderDcaMulti(E.dcaWindows(DATA, list, { years: state.rollYears }, dcaCfg(), dcaOpts()), `${state.rollYears} 年滾動區間（每個月一個起點）`); return;
+  }
+  const lo = Math.min(state.rndMin, state.rndMax), hi = Math.max(state.rndMin, state.rndMax);
+  renderDcaMulti(E.dcaWindows(DATA, list, { wins: E.randomWins(DATA, state.rndN, lo, hi, state.seed) }, dcaCfg(), dcaOpts()),
+    `隨機 ${state.rndN} 個區間，長度 ${lo}～${hi} 年（種子 ${state.seed}）`);
+}
+
+function renderDcaPeriod(res) {
+  destroyCharts();
+  if (res.error) { $('results').innerHTML = `<div class="warn">${res.error}</div>`; return; }
+  const R = res.results;
+  let html = '';
+  if (res.skipped.length) html += `<div class="warn">這段期間資料不夠算均線，已略過：${res.skipped.map(s => LABEL[s.code] + (s.availableFrom ? `（最早 ${s.availableFrom}）` : '')).join('、')}</div>`;
+  const shifted = R.filter(r => r.shifted);
+  if (shifted.length) html += `<div class="warn">均線要先累積 ${state.dcaMa} 個交易日，這幾檔延後開始（兩種做法同一天）：${shifted.map(r => `${SHORT[r.code]} ${r.start}`).join('、')}</div>`;
+  if (!R.length) { $('results').innerHTML = html; return; }
+  if (!R.some(r => r.code === state.chartAsset)) state.chartAsset = R[0].code;
+
+  html += `<div class="cards trend-cards dca-cards">${R.map(r => {
+    const a = r.time, b = r.band, d = b.final / a.final - 1;
+    const line = (k, x, y, f) => `<span class="k">${k}</span><span class="v">${f(x)}</span><span class="v">${f(y)}</span>`;
+    const p1 = x => pct(x, 1);
+    return `<article class="acard" style="--c:${color(r.code)}">
+      <div class="name"><span>${LABEL[r.code]}</span>${r.syntheticShare > 0 ? `<span class="badge">模擬 ${pct(r.syntheticShare, 0)}</span>` : ''}</div>
+      <div class="big ${cls(d)}">${pct(d, 1, true)}</div>
+      <div class="cap">等均線的期末金額比準時買${d >= 0 ? '多' : '少'} ${moneyShort(Math.abs(b.final - a.final))}</div>
+      <div class="cmp">
+        <span></span><span class="h">準時買</span><span class="h">等均線</span>
+        ${line('期末金額', a.final, b.final, moneyShort)}
+        ${line('年化 IRR', a.cagr, b.cagr, p1)}
+        ${line('總損益', a.total, b.total, totalShort)}
+        ${line('最大回撤', a.mdd, b.mdd, p1)}
+      </div>
+      <dl class="kv"><dt>投入本金</dt><dd>${moneyShort(a.invested)}</dd></dl>
+      <details class="more"><summary>更多指標</summary>
+        <div class="cmp">
+          <span></span><span class="h">準時買</span><span class="h">等均線</span>
+          ${line('最低帳面損益', a.worst, b.worst, p1)}
+          ${line('買進次數', a.buys, b.buys, x => x)}
+          ${line('平均成本', a.avgCost, b.avgCost, num2)}
+          ${line('平均現金占比', a.cashShare, b.cashShare, p1)}
+          ${line('最久沒買', a.gapMonths, b.gapMonths, x => x.toFixed(1) + ' 月')}
+        </div>
+        <dl class="kv"><dt>期間</dt><dd>${r.start}<br>～ ${r.end}</dd></dl>
+      </details>
+    </article>`;
+  }).join('')}</div>`;
+
+  const r = R.find(x => x.code === state.chartAsset), syn = r.syntheticUntil >= 0, alt = css('--c-alt');
+  html += `<section class="card">
+    <div class="chart-head"><h3>總資產</h3>
+      <div class="seg" id="scaleSeg"><button type="button" data-log="1" aria-pressed="${state.log}">對數</button><button type="button" data-log="0" aria-pressed="${!state.log}">一般</button></div></div>
+    ${R.length > 1 ? `<div class="chips presets" id="chartAssetSeg" style="margin:4px 0 8px">${R.map(x => `<button class="chip" type="button" data-c="${x.code}" aria-pressed="${x.code === r.code}" style="color:var(--c-${x.code})"><span class="dot" style="background:var(--c-${x.code})"></span><span style="color:var(--text)">${SHORT[x.code]}</span></button>`).join('')}</div>` : ''}
+    <div class="chart-box" id="cGrowth"></div>
+    <div class="legend"><span><i style="background:${color(r.code)}"></i>${SHORT[r.code]} 準時買</span><span><i style="background:${alt}"></i>等均線</span><span><i style="background:${css('--muted')}"></i>已投入本金</span><span>兩種做法很接近時線會重疊，差距看下一張圖</span>${syn ? '<span><i class="dash"></i>虛線 = 模擬資料</span>' : ''}</div>
+  </section>
+  <section class="card"><h3>等均線比準時買多（少）幾 %</h3><p class="hint">0 以上 = 等均線比較好。剛開始投入時本金少，跳動會比較大。</p><div class="chart-box short" id="cDiff"></div></section>
+  <section class="card"><h3>等待中的現金</h3><div class="chart-box short" id="cWait"></div></section>`;
+  const log = [...r.band.log].reverse();
+  html += `<section class="card"><details><summary><b>${SHORT[r.code]} 等均線的買進紀錄（${log.length} 次）</b></summary>
+    <div class="tbl-wrap"><table class="ev"><thead><tr><th>日期</th><th>買進金額</th><th>收盤價</th></tr></thead><tbody>
+    ${log.map(e => `<tr><td class="num">${e.date}</td><td class="n">${money(e.amount)}</td><td class="n">${e.price.toFixed(2)}</td></tr>`).join('')}
+    </tbody></table></div><p class="hint">新的在上面；收盤價已還原分割。</p></details></section>`;
+
+  $('results').innerHTML = html;
+  $('scaleSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.log = b.dataset.log === '1'; save(); run(); });
+  $('chartAssetSeg')?.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.chartAsset = b.dataset.c; save(); renderDcaPeriod(res); });
+  const x = Float64Array.from(r.dayIdx, d => d * DAY_MS), dashUntil = syn ? x[r.syntheticUntil] : undefined;
+  charts.growth = new LineChart($('cGrowth'), {
+    series: [{ name: '準時買', color: color(r.code), x, y: r.time.value, dashUntil }, { name: '等均線', color: alt, x, y: r.band.value, dashUntil },
+      { name: '已投入', color: css('--muted'), x, y: r.time.paid }],
+    log: state.log, left: 62, yFmt: moneyShort, tipFmt: money, ariaLabel: '定期定額總資產圖',
+  });
+  charts.diff = new LineChart($('cDiff'), {
+    series: [{ name: '等均線 − 準時買', color: alt, x, y: r.band.value.map((v, i) => (v / r.time.value[i] - 1) * 100) }],
+    left: 62, width: 1.2, yFmt: v => +v.toFixed(1) + '%', tipFmt: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%', ariaLabel: '兩種做法的總資產差距圖',
+  });
+  charts.wait = new LineChart($('cWait'), {
+    series: [{ name: '等待中的現金', color: alt, x, y: r.band.wait }], left: 62, width: 1.2, yFmt: v => v >= 1e4 ? +(v / 1e4).toFixed(2) + ' 萬' : money(v), tipFmt: money, ariaLabel: '等待中的現金圖',
+  });
+}
+
+function renderDcaMulti(rows, title) {
+  destroyCharts();
+  const list = codes().filter(c => rows.some(r => r.code === c));
+  if (!rows.length) {
+    $('results').innerHTML = `<div class="warn">沒有符合條件的區間。${state.useSyn ? '試試縮短長度。' : '只用真實資料時可用的期間較短，試試縮短長度或開啟模擬資料。'}</div>`;
+    return;
+  }
+  const M = DCA_METRICS[state.dcaMetric], by = Object.fromEntries(list.map(c => [c, rows.filter(r => r.code === c)]));
+  const D = Object.fromEntries(['timeCagr', 'bandCagr', 'timeMdd', 'bandMdd', 'timeTotal', 'bandTotal', 'diff'].map(k => [k, E.describe(rows, list, k)]));
+  const counts = list.map(c => by[c].length), share = (c, f) => by[c].filter(f).length / by[c].length;
+  const syn = c => by[c].reduce((a, r) => a + r.syntheticShare, 0) / by[c].length;
+  const alt = css('--c-alt');
+  let html = `<section class="card"><h3>${esc(title)}</h3>
+    <p class="hint">共 ${Math.max(...counts)} 段${new Set(counts).size > 1 ? `（各標的可用段數不同：${list.map(c => `${SHORT[c]} ${by[c].length}`).join('、')}）` : ''}，相鄰的區間大部分重疊。
+    ${list.some(c => syn(c) > 0) ? `平均含模擬資料：${list.map(c => `${SHORT[c]} ${pct(syn(c), 0)}`).join('、')}。` : ''}</p>
+    <div class="kpis">${list.map(c => `<div class="kpi" style="--c:${color(c)}"><div class="t">${SHORT[c]} 等均線贏的比例</div><div class="v">${pct(share(c, r => r.diff > 0), 0)}</div><div class="s">期末差中位數 ${pct(D.diff[c].p50, 1, true)}</div></div>`).join('')}</div>
+    <div class="chart-head" style="margin-top:14px"><b style="font-size:14px">分布</b>
+      <div class="seg" id="metricSeg">${Object.entries(DCA_METRICS).map(([k, v]) => `<button type="button" data-m="${k}" aria-pressed="${k === state.dcaMetric}">${v.label}</button>`).join('')}</div></div>
+    ${rangeBars(list.flatMap(c => [{ label: `${SHORT[c]} 準時買`, color: color(c), s: D[M.a][c] }, { label: `${SHORT[c]} 等均線`, color: alt, s: D[M.b][c] }]), M)}
+  </section>`;
+  const pair = (a, b, sign) => `<td class="n pair"><b class="${sign ? cls(a) : ''}">${pct(a, 1, sign)}</b><small>${pct(b, 1, sign)}</small></td>`;
+  const row = (lbl, f, em) => `<tr class="${em ? 'em' : ''}"><td class="lbl">${lbl}</td>${list.map(f).join('')}</tr>`;
+  const grp = t => `<tr class="grp"><td colspan="${list.length + 1}">${t}</td></tr>`;
+  const one = k => c => `<td class="n ${cls(D.diff[c][k])}">${pct(D.diff[c][k], 1, true)}</td>`;
+  html += `<section class="card"><h3>統計表</h3><div class="tbl-wrap"><table>
+    <thead><tr><th></th>${list.map(c => `<th><span class="dot" style="background:${color(c)}"></span>${SHORT[c]}</th>`).join('')}</tr></thead><tbody>
+    ${grp('期末金額差（等均線 ÷ 準時買 − 1）')}
+    ${row('中位數', one('p50'), true)}${row('最差', one('min'))}${row('5%', one('p5'))}${row('95%', one('p95'))}${row('最好', one('max'))}
+    ${grp('年化 IRR（上：準時買，下：等均線）')}
+    ${row('中位數', c => pair(D.timeCagr[c].p50, D.bandCagr[c].p50, true), true)}${row('最差', c => pair(D.timeCagr[c].min, D.bandCagr[c].min, true))}${row('最好', c => pair(D.timeCagr[c].max, D.bandCagr[c].max, true))}
+    ${row('虧損機率', c => pair(share(c, r => r.timeTotal < 0), share(c, r => r.bandTotal < 0)))}
+    ${grp('最大回撤（上：準時買，下：等均線）')}
+    ${row('中位數', c => pair(D.timeMdd[c].p50, D.bandMdd[c].p50), true)}${row('最差', c => pair(D.timeMdd[c].min, D.bandMdd[c].min))}
+    </tbody></table></div></section>
+  <section class="card"><h3>期末差，依起始日</h3><p class="hint">等均線的期末金額比準時買多（少）幾 %。0 以上 = 等均線比較好。</p><div class="chart-box" id="cScatter"></div>${legendHtml(list, false)}</section>`;
+  $('results').innerHTML = html;
+  $('metricSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.dcaMetric = b.dataset.m; save(); renderDcaMulti(rows, title); });
+  charts.scatter = new ScatterChart($('cScatter'), {
+    series: list.map(c => ({ name: SHORT[c], color: color(c), pts: by[c].map(r => ({ x: E.isoToDay(r.start) * DAY_MS, y: r.diff * 100, label: `${r.start} ～ ${r.end}` })) })),
+    yFmt: v => +v.toFixed(1) + '%', tipFmt: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%', ariaLabel: '期末差散布圖',
+  });
 }
 
 // ---------- 版本檢查 ----------

@@ -1189,3 +1189,139 @@ export async function rebalMonteCarlo(data, cfg, opts, custom, { n = 1000, years
   }
   return { rows, from: dayToIso(data.days[ok[0]]), to: dayToIso(data.days[ok[N - 1]]) };
 }
+
+// ---------- 定期定額：每月 1 日準時買 vs 等到均線附近才買（跟 twbt/backtest/dca.py 逐行對應） ----------
+// cfg：{ amount 每月投入, ma 均線天數, band 離均線多近才買（0.05 = ±5%）, check 'daily'|'monthly', lower 要不要設下限, cashRate 現金年利率 }
+// 零股買賣（當時的 1 股為單位）、當天收盤成交；配息跟下一次買進一起投入；期末全部賣出
+export const DCA_ASSETS = ['0050', '00631L', '00675L', '00685L'];
+export const DCA_PLANS = ['time', 'band'];
+
+// 年化內部報酬率：flows[i] 在期末前 years[i] 年投入，期末拿回 final
+export function irr(flows, years, final) {
+  let lo = -0.99, hi = 10;
+  for (let k = 0; k < 100 && hi - lo > 1e-12; k++) {
+    const mid = (lo + hi) / 2;
+    let v = 0;
+    for (let i = 0; i < flows.length; i++) v += flows[i] * (1 + mid) ** years[i];
+    if (v < final) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+function dcaPrep(data, code, cfg, opts) {
+  const L = lotSeries(data, code, opts), n = data.days.length, halt = data.assets[code].halt;
+  const pos = [];
+  for (let t = 0; t < n; t++) if (!halt.has(t) && !Number.isNaN(L.px[t])) pos.push(t);   // 暫停交易日不算進均線
+  const m = sma(Float64Array.from(pos, t => L.px[t]), cfg.ma);
+  const ok = new Uint8Array(n);
+  let ready = Infinity;
+  pos.forEach((t, k) => {
+    if (Number.isNaN(m[k])) return;
+    if (ready === Infinity) ready = t;
+    ok[t] = L.px[t] <= m[k] * (1 + cfg.band) && (!cfg.lower || L.px[t] >= m[k] * (1 - cfg.band)) ? 1 : 0;
+  });
+  const payday = new Uint8Array(n), grow = new Float64Array(n).fill(1);
+  let prev = null;
+  for (let t = 0; t < n; t++) {                 // 每月第一個交易日（資料第一天不算，可能不是月初）
+    const d = new Date(data.days[t] * DAY_MS), ym = d.getUTCFullYear() * 12 + d.getUTCMonth();
+    if (prev !== null && ym !== prev) payday[t] = 1;
+    prev = ym;
+    if (t && cfg.cashRate) grow[t] = (1 + cfg.cashRate) ** ((data.days[t] - data.days[t - 1]) / 365.25);
+  }
+  return { ...L, halt, ok, ready, payday, grow, kind: data.assets[code].kind };
+}
+
+function firstPayday(P, from, before) {
+  for (let t = from; t < before; t++) if (P.payday[t]) return t;
+  return -1;
+}
+
+function dcaSim(data, P, cfg, cost, si, ei, plan, keep) {
+  const { lot, lp, div, halt, ok, payday, grow, kind } = P, days = data.days, n = ei - si + 1;
+  let cash = 0, shares = 0, invested = 0, spent = 0, pending = false, nav = 1, prev = 1, peak = 1, mdd = 0;
+  let worst = Infinity, cashShare = 0, nBuys = 0, gap = 0, lastMark = si, v = 0;
+  const late = addMonths(days[si], 12), flows = [], years = [], buys = [];
+  const value = keep && new Float64Array(n), paid = keep && new Float64Array(n), wait = keep && new Float64Array(n);
+  for (let t = si; t <= ei; t++) {
+    if (t > si) {
+      cash = (cash + shares * div[t]) * grow[t];
+      nav *= (cash + shares * lp[t] / lot[t]) / prev;           // 投入前的漲跌才算績效
+    }
+    if (payday[t]) { cash += cfg.amount; invested += cfg.amount; flows.push(cfg.amount); years.push((days[ei] - days[t]) / 365.25); pending = true; }
+    const go = plan === 'time' ? pending : ok[t] && (cfg.check === 'daily' || pending);
+    if (go && !halt.has(t)) {
+      const price = lp[t] / 1000;                               // 當時的 1 股多少錢
+      let q = Math.floor(cash / (price * (1 + cost.rate)));
+      while (q > 0 && q * price + cost.buy(q * price, kind) > cash) q--;
+      if (q > 0 && pending) {                                   // 只剩零頭或少少的配息時不買，等下一筆錢進來
+        const out = q * price + cost.buy(q * price, kind);
+        cash -= out; spent += out; shares += q * lot[t] / 1000; nBuys++; pending = false;
+        gap = Math.max(gap, days[t] - days[lastMark]); lastMark = t;
+        if (keep) buys.push({ date: dayToIso(days[t]), amount: out, price: P.px[t] });
+      }
+    } else if (plan === 'band' && cfg.check === 'monthly' && !halt.has(t)) pending = false;   // 這個月錯過就等下個月
+    v = prev = cash + shares * lp[t] / lot[t];
+    let cashNow = cash;
+    if (t === ei) {                                             // 期末全部賣出
+      const gross = shares * lp[ei] / lot[ei];
+      const final = cash + gross - (gross > 0 ? cost.sell(gross, kind) : 0);
+      nav *= final / v; v = final;
+    }
+    if (nav > peak) peak = nav;
+    mdd = Math.min(mdd, nav / peak - 1);
+    if (days[t] >= late) worst = Math.min(worst, v / invested - 1);
+    cashShare += cashNow / v;
+    if (keep) { value[t - si] = v; paid[t - si] = invested; wait[t - si] = cashNow; }
+  }
+  gap = Math.max(gap, days[ei] - days[lastMark]);
+  return {
+    invested, final: v, total: v / invested - 1, cagr: irr(flows, years, v), mdd, worst: worst === Infinity ? NaN : worst,
+    buys: nBuys, avgCost: shares ? spent / shares : NaN, cashShare: cashShare / n, gapMonths: gap / 30.4375,
+    ...(keep ? { value, paid, wait, log: buys } : {}),
+  };
+}
+
+function synShare(data, code, si, ei) { let k = 0; for (let i = si; i <= ei; i++) if (isSynthetic(data, code, i)) k++; return k / (ei - si + 1); }
+
+export function dcaPeriod(data, codes, startIso, endIso, cfg, opts) {
+  const b = bounds(data.days, isoToDay(startIso), isoToDay(endIso));
+  if (!b) return { error: '這段區間沒有足夠的交易日' };
+  const { cost = makeCost({ minFee: 1 }) } = opts, results = [], skipped = [];
+  for (const code of codes) {
+    const P = dcaPrep(data, code, cfg, opts);
+    const si = P.ready < b[1] ? firstPayday(P, Math.max(b[0], P.ready), b[1]) : -1;
+    if (si < 0) { skipped.push({ code, availableFrom: P.ready < Infinity ? dayToIso(data.days[P.ready]) : null }); continue; }
+    const [time, band] = DCA_PLANS.map(p => dcaSim(data, P, cfg, cost, si, b[1], p, true));
+    results.push({ code, time, band, start: dayToIso(data.days[si]), end: dayToIso(data.days[b[1]]), dayIdx: data.days.subarray(si, b[1] + 1),
+      shifted: P.ready > b[0], syntheticShare: synShare(data, code, si, b[1]),
+      syntheticUntil: data.assets[code].firstReal !== null && si <= data.assets[code].firstReal ? Math.min(data.assets[code].firstReal, b[1]) - si : -1 });
+  }
+  return { results, skipped };
+}
+
+// 多區間。years 有給 = 滾動：每個投入日當一次起點、投入 years 年（同 dca.py 的 rolling()）；否則用 wins（隨機區間）
+export function dcaWindows(data, codes, { years = null, wins = [] }, cfg, opts) {
+  const { cost = makeCost({ minFee: 1 }) } = opts, days = data.days, last = days.length - 1, rows = [];
+  for (const code of codes) {
+    const P = dcaPrep(data, code, cfg, opts), pairs = [];
+    if (P.ready === Infinity) continue;
+    if (years !== null) {
+      for (let si = P.ready; si < last; si++) {
+        if (!P.payday[si]) continue;
+        const stop = addMonths(days[si], Math.round(years * 12));
+        if (stop > days[last]) break;
+        pairs.push([si, lowerBound(days, stop + 1) - 1]);
+      }
+    } else for (const [s, e] of wins) {
+      const b = bounds(days, s, e); if (!b) continue;
+      const si = firstPayday(P, b[0], b[1]);
+      if (si >= P.ready && b[1] - si >= 20) pairs.push([si, b[1]]);     // 均線還算不出來的起點不比
+    }
+    for (const [si, ei] of pairs) {
+      const a = dcaSim(data, P, cfg, cost, si, ei, 'time', false), m = dcaSim(data, P, cfg, cost, si, ei, 'band', false);
+      rows.push({ code, start: dayToIso(days[si]), end: dayToIso(days[ei]), syntheticShare: synShare(data, code, si, ei),
+        timeCagr: a.cagr, bandCagr: m.cagr, timeMdd: a.mdd, bandMdd: m.mdd, timeTotal: a.total, bandTotal: m.total, diff: m.final / a.final - 1 });
+    }
+  }
+  return rows;
+}

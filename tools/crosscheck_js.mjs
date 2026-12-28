@@ -38,6 +38,18 @@ for (const x of ref) {
         for (const code of ['0050', '00631L', '00675L', '00685L']) { const g = rows.filter(r => r.code === code), py = x.roll[NAMES[code]];
           if ((g.length || 0) !== (py ? py[0] : 0) || (py && (!close(q50(g.map(r => r.cagr)), py[1]) || !close(q50(g.map(r => r.uw)), py[2])
             || !close(q50(g.map(r => r.bhUw)), py[3])))) bad.push(['trend roll', code, c.roll, g.length, py]); } }
+    } else if (c.type === 'dca') {
+      const cfg = { amount: c.amount, ma: c.ma, band: c.band, check: c.check, lower: c.lower, cashRate: c.cash };
+      const o = { ...opts, cost: E.makeCost({ discount: c.disc, minFee: 1 }) }, py = x.period;
+      const js = E.dcaPeriod(data, [c.asset], c.start, c.end, cfg, o).results?.[0];
+      if (!py !== !js) bad.push(['dca 有無不同', c, py, !!js]);
+      else if (py) {
+        const v = ['time', 'band'].flatMap(p => { const s = js[p]; return [s.invested, s.final, s.total, s.cagr, s.mdd, s.worst, s.buys, s.avgCost, s.cashShare, s.gapMonths]; });
+        const ok = v.map((a, i) => py[i + 1] === null ? (n++, Number.isNaN(a)) : close(a, py[i + 1]));
+        if (js.start !== py[0] || v.length !== py.length - 1 || ok.includes(false)) bad.push(['dca', c, js.start, v, py]);
+      }
+      if (c.roll) { const w = E.dcaWindows(data, [c.asset], { years: c.roll }, cfg, o), sum = k => w.reduce((a, r) => a + r[k], 0);
+        if (w.length !== x.roll[0] || (w.length && ![sum('timeCagr'), sum('bandCagr'), sum('diff')].every((a, i) => close(a, x.roll[i + 1])))) bad.push(['dca roll', c, w.length, sum('diff'), x.roll]); }
     } else if (c.type === 'robust') {
       const py = x.robust, sw = E.paramSweep(data, c.asset, opts, custom, c.grid);
       const t = E.sweepTable(sw), sp = E.sweepSplit(sw, py[0], c.obj), wf = E.sweepWalkForward(sw, py[1], c.step, c.obj);
